@@ -1,0 +1,44 @@
+{
+  "version": 2,
+  "languages": ["en", "fr"],
+  "platforms": {
+    "android": {
+      "name": "Android",
+      "profiles": [{ "name": "Robolectric render, 411 x 823 dp at 420 dpi", "width": 1078, "height": 2160 }]
+    }
+  },
+  "passes": [
+    {
+      "kind": "store",
+      "platform": "android",
+      "languages": ["en", "fr"],
+      "switches": { "exactSize": true },
+      "slots": [
+        { "order": 1, "slug": "dashboard", "fileName": "1-dashboard", "label": "Dashboard", "required": true, "group": "core" },
+        { "order": 2, "slug": "sleep-day", "fileName": "2-sleep-day", "label": "Sleep, day", "required": true, "group": "core" },
+        { "order": 3, "slug": "steps-month", "fileName": "3-steps-month", "label": "Steps, month", "required": true, "group": "core" },
+        { "order": 4, "slug": "resting-heart-rate-month", "fileName": "4-resting-heart-rate-month", "label": "Resting heart rate, month", "required": true, "group": "core" },
+        { "order": 5, "slug": "exercise-list", "fileName": "5-exercise-list", "label": "Exercise records", "required": true, "group": "core" },
+        { "order": 6, "slug": "exercise-detail", "fileName": "6-exercise-detail", "label": "Exercise record detail", "required": true, "group": "core" },
+        { "order": 7, "slug": "dashboard-dark", "fileName": "7-dashboard-dark", "label": "Dashboard, dark", "required": true, "group": "core" }
+      ]
+    },
+    {
+      "kind": "finished",
+      "platform": "android",
+      "languages": ["en", "fr"],
+      "switches": { "exactSize": true },
+      "slots": [
+        { "order": 1, "slug": "dashboard", "fileName": "1-dashboard", "label": "Dashboard", "required": true, "group": "core", "width": 1080, "height": 1920, "sources": { "kind": "store", "slots": ["dashboard"] } },
+        { "order": 2, "slug": "sleep-day", "fileName": "2-sleep-day", "label": "Sleep, day", "required": true, "group": "core", "width": 1080, "height": 1920, "sources": { "kind": "store", "slots": ["sleep-day"] } },
+        { "order": 3, "slug": "steps-month", "fileName": "3-steps-month", "label": "Steps, month", "required": true, "group": "core", "width": 1080, "height": 1920, "sources": { "kind": "store", "slots": ["steps-month"] } },
+        { "order": 4, "slug": "resting-heart-rate-month", "fileName": "4-resting-heart-rate-month", "label": "Resting heart rate, month", "required": true, "group": "core", "width": 1080, "height": 1920, "sources": { "kind": "store", "slots": ["resting-heart-rate-month"] } },
+        { "order": 5, "slug": "exercise-list", "fileName": "5-exercise-list", "label": "Exercise records", "required": true, "group": "core", "width": 1080, "height": 1920, "sources": { "kind": "store", "slots": ["exercise-list"] } },
+        { "order": 6, "slug": "exercise-detail", "fileName": "6-exercise-detail", "label": "Exercise record detail", "required": true, "group": "core", "width": 1080, "height": 1920, "sources": { "kind": "store", "slots": ["exercise-detail"] } },
+        { "order": 7, "slug": "dashboard-dark", "fileName": "7-dashboard-dark", "label": "Dashboard, dark", "required": true, "group": "core", "width": 1080, "height": 1920, "sources": { "kind": "store", "slots": ["dashboard-dark"] } },
+        { "order": 8, "slug": "feature-graphic", "fileName": "featureGraphic", "label": "Feature graphic", "required": true, "group": "extra", "width": 1024, "height": 500 },
+        { "order": 9, "slug": "icon", "fileName": "icon", "label": "Icon (English only, one file for every language)", "required": false, "group": "extra", "width": 512, "height": 512 }
+      ]
+    }
+  ]
+}

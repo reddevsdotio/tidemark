@@ -160,7 +160,29 @@ The Play listing graphics live in `fastlane/metadata/android/<locale>/images/`: 
 scripts/build-store-graphics.py
 ```
 
-The script runs `StoreScreenshotTest` with `TIDEMARK_STORE_OUT` set, which renders the app screens on the JVM with the static Shoreline palette and sample data, then frames them with captions in a headless Chrome. Set `CHROME` if Chrome or Chromium isn't on `PATH`. The test is skipped in normal test runs. Rebuild the graphics after a visible UI change, and upload them in **Grow users → Store presence → Main store listing**. The captions are in the script; the sample data is in `DashboardSamples`, `DetailSamples` and the test itself.
+The script runs `StoreScreenshotTest` with `TIDEMARK_STORE_OUT` set, which renders the app screens on the JVM with the static Shoreline palette and sample data, then frames them with captions in a headless Chrome. Set `CHROME` if Chrome or Chromium isn't on `PATH`. The test is skipped in normal test runs. Rebuild the graphics after a visible UI change. The captions are in the script; the sample data is in `DashboardSamples`, `DetailSamples` and the test itself.
+
+### Review in Capture Intake, then upload to Play
+
+Maintainers review the graphics in Capture Intake before they reach Play. Contributors can skip this section: the script without `--push` works as before.
+
+1. **Build and push.** Pass the version being released, as in `tidemark.versionName`:
+
+   ```sh
+   scripts/build-store-graphics.py --push 1.0.1
+   ```
+
+   After building, the script opens the passes it needs and pushes the 14 raw renders (1078 x 2160) to the store pass `<version>/android/store`, then the composed images to the finished pass `<version>/android/finished`: the seven screenshots and the feature graphic per language, and the icon once, in English. Each screenshot names the render it was built from, so Capture Intake flags it when that render is pushed again. Pushing the same files again changes nothing, and `--skip-gradle --push <version>` resumes a run that stopped. The script needs the `intake` CLI 0.9.0 or later on `PATH`, `CAPTURE_INTAKE_URL` set to the Capture Intake server, and a token that can write to the `tidemark` project.
+2. **Review and close.** On the Capture Intake server set in `CAPTURE_INTAKE_URL`, open the finished pass, approve each image or send it back with a reason, and close the pass. A closed pass takes no more pushes; to change it, open a revision there.
+3. **Upload to Play by hand.** Export the closed finished pass and upload its files in **Grow users → Store presence → Main store listing**, the English folder to the en-US listing and the French one to fr-FR:
+
+   ```sh
+   intake pull <version>/android/finished --out build/store-export
+   ```
+
+   Each language folder holds the screenshots in order (`1-dashboard.png` to `7-dashboard-dark.png`) and `featureGraphic.png`. The English folder also holds `icon.png`, which serves every language.
+
+`intake.config.json` names the project and the definitions, `fastlane/intake-definitions.json`: the platform, the languages and the slots of both passes. When a screen is added, removed or renamed, or an image changes size, update the definitions and run `intake project sync` (`intake project sync --check` exits 0 when the server already has them). The script stops if the store slots no longer match its list of screens.
 
 ## Signing certificate
 
