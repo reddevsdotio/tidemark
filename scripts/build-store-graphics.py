@@ -6,16 +6,23 @@
    the bare waves, with the static Shoreline theme and sample data.
 2. Frames each screen with a caption, and draws the 1024 x 500 feature graphic, as HTML pages
    rendered by a headless Chrome.
+3. With --push <version>, sends the raw renders to the Capture Intake store pass
+   <version>/android/store, then the composed images to the finished pass
+   <version>/android/finished, each screenshot naming the renders it was built from.
 
-Usage: scripts/build-store-graphics.py [--skip-gradle]
+Usage: scripts/build-store-graphics.py [--skip-gradle] [--push <version>]
 
 Needs JDK 17 and the Android SDK, like the build, plus Chrome or Chromium. Set CHROME to the
-browser binary if it isn't found on PATH.
+browser binary if it isn't found on PATH. --push also needs the intake CLI (0.9.0 or later) on
+PATH, with CAPTURE_INTAKE_URL and a token that can write to the tidemark project.
 """
 
 import argparse
+import hashlib
 import html
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +33,14 @@ ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "build" / "store-graphics"
 FONT = ROOT / "app" / "src" / "main" / "res" / "font" / "manrope.ttf"
 METADATA = ROOT / "fastlane" / "metadata" / "android"
+# The Capture Intake definitions, named by intake.config.json. Slot file names match the
+# render names in SCREENS and the fastlane image names.
+DEFINITIONS = ROOT / "fastlane" / "intake-definitions.json"
+INTAKE_PLATFORM = "android"
+INTAKE_MIN_VERSION = (0, 9, 0)
+# Capture Intake refuses the same file twice in one pass, and the icon is one file for every
+# locale, so it goes to the finished pass in this language only.
+ICON_LANGUAGE = "en"
 
 # Shoreline palette (app/src/main/java/io/reddevs/tidemark/ui/theme/Theme.kt).
 SAND = "#F5F3EE"
@@ -137,10 +152,148 @@ def render(chrome: str, page: str, size: tuple[int, int], target: Path, workdir:
         sys.exit(f"build-store-graphics: Chrome wrote no {target}")
 
 
-def main() -> None:
+def pass_version(value: str) -> str:
+    """A Capture Intake pass version for a release: 1.0 or 1.0.1."""
+    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", value):
+        raise argparse.ArgumentTypeError(f"expected a version such as 1.0.1, got {value!r}")
+    return value
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--skip-gradle", action="store_true", help="reuse the screens already in build/store-graphics")
-    args = parser.parse_args()
+    parser.add_argument("--push", metavar="VERSION", type=pass_version,
+                        help="after building, push the renders and the composed images to Capture Intake "
+                             "(passes VERSION/android/store and VERSION/android/finished)")
+    return parser.parse_args(argv)
+
+
+def intake(*args: str, capture: bool = False) -> subprocess.CompletedProcess:
+    """Runs the intake CLI from the repository root, where it finds intake.config.json."""
+    return subprocess.run(["intake", *args], check=False, cwd=ROOT, text=True,
+                          stdout=subprocess.PIPE if capture else None,
+                          stderr=subprocess.PIPE if capture else None)
+
+
+def check_intake() -> None:
+    """Stops unless the intake CLI is on PATH, at INTAKE_MIN_VERSION or later, and reaches the server."""
+    if shutil.which("intake") is None:
+        sys.exit("build-store-graphics: --push needs the intake CLI on PATH (Capture Intake 0.9.0 or later)")
+    result = intake("--version", capture=True)
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", result.stdout or "")
+    if result.returncode != 0 or not found:
+        sys.exit(f"build-store-graphics: intake --version failed: {(result.stderr or result.stdout).strip()}")
+    if tuple(int(part) for part in found.groups()) < INTAKE_MIN_VERSION:
+        minimum = ".".join(str(part) for part in INTAKE_MIN_VERSION)
+        sys.exit(f"build-store-graphics: intake {found.group(0)} is too old; --push needs {minimum} or later")
+    result = intake("status", "--json", capture=True)
+    if result.returncode != 0:
+        sys.exit(f"build-store-graphics: intake status failed, so nothing can be pushed: {result.stderr.strip()}")
+
+
+def load_slots() -> tuple[dict[str, str], dict[str, str]]:
+    """Maps each render name in SCREENS to its store slot, and each fastlane image name to its finished slot.
+
+    The finished slots of the screenshots are found through their sources, so a screenshot always
+    lands next to the render it was built from.
+    """
+    document = json.loads(DEFINITIONS.read_text(encoding="utf-8"))
+
+    def entry(kind: str) -> dict:
+        for candidate in document["passes"]:
+            if candidate["kind"] == kind and candidate["platform"] == INTAKE_PLATFORM and "appliesTo" not in candidate:
+                return candidate
+        sys.exit(f"build-store-graphics: {DEFINITIONS.name} has no {kind}/{INTAKE_PLATFORM} pass")
+
+    store = {slot.get("fileName", slot["slug"]): slot["slug"] for slot in entry("store")["slots"]}
+    if sorted(store) != sorted(SCREENS):
+        sys.exit(f"build-store-graphics: the store slots of {DEFINITIONS.name} ({', '.join(store)}) "
+                 f"don't match SCREENS ({', '.join(SCREENS)})")
+    finished: dict[str, str] = {}
+    for slot in entry("finished")["slots"]:
+        sources = slot.get("sources", {}).get("slots", [])
+        if len(sources) == 1 and sources[0] in store.values():
+            screen = next(name for name, slug in store.items() if slug == sources[0])
+            finished[screen] = slot["slug"]
+        else:
+            finished[slot.get("fileName", slot["slug"])] = slot["slug"]
+    missing = [name for name in [*SCREENS, "featureGraphic", "icon"] if name not in finished]
+    if missing:
+        sys.exit(f"build-store-graphics: the finished pass of {DEFINITIONS.name} has no slot for {', '.join(missing)}")
+    return store, finished
+
+
+def open_pass(key: str) -> int:
+    """Opens the pass unless it is already open; returns its revision. Stops on a closed pass."""
+    result = intake("pass", "list", "--all", "--json", capture=True)
+    if result.returncode != 0:
+        sys.exit(f"build-store-graphics: intake pass list failed: {result.stderr.strip()}")
+    revisions = [row for row in json.loads(result.stdout) if row["key"] == key]
+    if revisions:
+        latest = max(revisions, key=lambda row: row["revision"])
+        if latest["state"] != "open":
+            sys.exit(f"build-store-graphics: {key} is closed. Open a revision in Capture Intake, "
+                     "or push to a new version")
+        print(f"{key}: open, revision {latest['revision']}")
+        return latest["revision"]
+    result = intake("pass", "open", key, "--json", capture=True)
+    if result.returncode != 0:
+        sys.exit(f"build-store-graphics: intake pass open {key} failed: {result.stderr.strip()}")
+    opened = json.loads(result.stdout)
+    print(f"{key}: opened, revision {opened['revision']}")
+    return opened["revision"]
+
+
+def push_file(key: str, language: str, slot: str, file: Path, provenance: Path | None = None) -> None:
+    """Pushes one file into a slot. Pushing the same file again is a no-op on the server."""
+    args = ["push", key, "--language", language, "--slot", slot, str(file)]
+    if provenance is not None:
+        args += ["--provenance", str(provenance)]
+    if intake(*args).returncode != 0:
+        sys.exit(f"build-store-graphics: pushing {file.relative_to(ROOT)} to {key} failed. "
+                 "Fix the cause, then run again with --skip-gradle --push; files already sent are kept")
+
+
+def sha256(file: Path) -> str:
+    return hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+def push(version: str, built: dict[str, dict]) -> None:
+    """Pushes the raw renders to the store pass, then the composed images to the finished pass."""
+    store_slots, finished_slots = load_slots()
+    store_key = f"{version}/{INTAKE_PLATFORM}/store"
+    finished_key = f"{version}/{INTAKE_PLATFORM}/finished"
+
+    store_revision = open_pass(store_key)
+    for outputs in built.values():
+        for screen, (raw, _shot) in outputs["screens"].items():
+            push_file(store_key, outputs["language"], store_slots[screen], raw)
+
+    open_pass(finished_key)
+    with tempfile.TemporaryDirectory() as tmp:
+        for locale, outputs in built.items():
+            language = outputs["language"]
+            for screen, (raw, shot) in outputs["screens"].items():
+                provenance = Path(tmp) / f"{locale}-{screen}.provenance.json"
+                provenance.write_text(json.dumps({
+                    "rawPass": store_key,
+                    "rawRevision": store_revision,
+                    "sources": [{"language": language, "slot": store_slots[screen], "sha256": sha256(raw)}],
+                }), encoding="utf-8")
+                push_file(finished_key, language, finished_slots[screen], shot, provenance)
+            push_file(finished_key, language, finished_slots["featureGraphic"], outputs["featureGraphic"])
+            if language == ICON_LANGUAGE:
+                push_file(finished_key, language, finished_slots["icon"], outputs["icon"])
+    print(f"Pushed to {store_key} and {finished_key}. Review and close the finished pass in Capture Intake.")
+
+
+def main() -> None:
+    args = parse_args()
+    # Keeps these lines in order with Gradle's and intake's output when stdout is a pipe.
+    sys.stdout.reconfigure(line_buffering=True)
+    if args.push:
+        check_intake()
+        load_slots()
 
     if not args.skip_gradle:
         if RAW.exists():
@@ -153,6 +306,9 @@ def main() -> None:
     chrome = find_chrome()
     icon = RAW / "icons" / "icon-512.png"
     waves = RAW / "icons" / "waves-1080.png"
+    # Per locale: the Capture Intake language, each screen's render and screenshot, and the
+    # feature graphic and icon files.
+    built: dict[str, dict] = {}
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         for locale, text in LOCALES.items():
@@ -160,18 +316,26 @@ def main() -> None:
             shots = images / "phoneScreenshots"
             if shots.exists():
                 shutil.rmtree(shots)
+            screens: dict[str, tuple[Path, Path]] = {}
             for index, (screen, caption) in enumerate(zip(SCREENS, text["captions"]), start=1):
                 raw = RAW / "screens" / text["raw"] / f"{screen}.png"
                 if not raw.is_file():
                     sys.exit(f"build-store-graphics: missing {raw}")
                 page = SCREENSHOT.format(style=STYLE, sand=SAND, deep=DEEP_TEAL, teal=TEAL,
                                          caption=html.escape(caption), screen=raw.as_uri())
-                render(chrome, page, (1080, 1920), shots / f"{index}_{locale}.png", workdir)
+                shot = shots / f"{index}_{locale}.png"
+                render(chrome, page, (1080, 1920), shot, workdir)
+                screens[screen] = (raw, shot)
             page = FEATURE.format(style=STYLE, teal=TEAL, foam=FOAM, waves=waves.as_uri(),
                                   tagline=html.escape(text["tagline"]))
             render(chrome, page, (1024, 500), images / "featureGraphic.png", workdir)
             shutil.copyfile(icon, images / "icon.png")
+            built[locale] = {"language": text["raw"], "screens": screens,
+                             "featureGraphic": images / "featureGraphic.png", "icon": images / "icon.png"}
             print(f"{locale}: {len(SCREENS)} screenshots, feature graphic, icon -> {images.relative_to(ROOT)}")
+
+    if args.push:
+        push(args.push, built)
 
 
 if __name__ == "__main__":
